@@ -1,0 +1,4 @@
+/target/
+*.agtmp
+*.ag-original
+*.ag-backup.txt
