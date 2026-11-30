@@ -203,6 +203,28 @@ fn read_backup(path: &Path) -> Result<Option<(BackupMetadata, Vec<u8>)>, String>
     Ok(Some((metadata, original)))
 }
 
+fn create_backup(
+    path: &Path,
+    original: &[u8],
+    metadata: &BackupMetadata,
+    reuse_existing: bool,
+) -> Result<(), String> {
+    let backup = backup_path(path);
+    if !reuse_existing {
+        atomic_write(&backup, original)?;
+    }
+    if let Err(error) = atomic_write(
+        &metadata_path(path),
+        serialize_metadata(metadata).as_bytes(),
+    ) {
+        if !reuse_existing {
+            let _ = fs::remove_file(&backup);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn inspect_file(path: &Path) -> Result<FileReport, String> {
     let data = fs::read(path).map_err(|e| io_error("Не удалось прочитать файл", path, e))?;
     let backup = match read_backup(path) {
@@ -241,16 +263,19 @@ pub fn patch_file(path: &Path) -> Result<PatchOutcome, String> {
         original_len: original.len() as u64,
     };
 
-    match read_backup(path)? {
+    let metadata_file = metadata_path(path);
+    let orphan_backup = backup_path(path).is_file()
+        && !metadata_file.exists()
+        && fs::read(backup_path(path)).is_ok_and(|backup| backup == original);
+    let existing = if orphan_backup {
+        None
+    } else {
+        read_backup(path)?
+    };
+    match existing {
         Some((metadata, _)) if metadata == expected => {}
         Some(_) => return Err("Существующий бэкап относится к другой версии файла".into()),
-        None => {
-            atomic_write(&backup_path(path), &original)?;
-            atomic_write(
-                &metadata_path(path),
-                serialize_metadata(&expected).as_bytes(),
-            )?;
-        }
+        None => create_backup(path, &original, &expected, orphan_backup)?,
     }
 
     atomic_write(path, &patched)?;
@@ -285,13 +310,17 @@ pub fn restore_file(path: &Path) -> Result<(), String> {
             e,
         )
     })?;
-    fs::remove_file(backup_path(path)).map_err(|e| {
-        io_error(
+    if let Err(error) = fs::remove_file(backup_path(path)) {
+        atomic_write(
+            &metadata_path(path),
+            serialize_metadata(&metadata).as_bytes(),
+        )?;
+        return Err(io_error(
             "Файл восстановлен, но не удалось удалить бэкап",
             &backup_path(path),
-            e,
-        )
-    })?;
+            error,
+        ));
+    }
     Ok(())
 }
 
@@ -461,7 +490,7 @@ mod tests {
         let target = dir.join("language_server.exe");
         fs::write(&target, b"old ineligible").unwrap();
         patch_file(&target).unwrap();
-        let updated = b"new build ineligible";
+        let updated = b"new build inexigible";
         fs::write(&target, updated).unwrap();
 
         assert!(restore_file(&target).is_err());
@@ -478,5 +507,82 @@ mod tests {
 
         assert!(patch_file(&target).is_err());
         assert_eq!(fs::read(target).unwrap(), original);
+    }
+
+    #[test]
+    fn patch_recovers_orphan_backup_matching_current_file() {
+        let dir = TestDir::new("orphan_backup");
+        let target = dir.join("language_server.exe");
+        let original = b"ineligible";
+        fs::write(&target, original).unwrap();
+        fs::write(sibling(&target, ".ag-original"), original).unwrap();
+
+        assert_eq!(patch_file(&target), Ok(PatchOutcome::Patched));
+        assert_eq!(inspect_file(&target).unwrap().backup, BackupStatus::Valid);
+    }
+
+    #[test]
+    fn failed_metadata_write_removes_new_backup() {
+        let dir = TestDir::new("metadata_failure");
+        let target = dir.join("language_server.exe");
+        let original = b"ineligible";
+        let patched = make_patched(original).unwrap();
+        let metadata = BackupMetadata {
+            original_sha256: sha256(original),
+            patched_sha256: sha256(&patched),
+            original_len: original.len() as u64,
+        };
+        fs::write(&target, original).unwrap();
+        fs::create_dir(metadata_path(&target)).unwrap();
+
+        assert!(create_backup(&target, original, &metadata, false).is_err());
+        assert!(!backup_path(&target).exists());
+        assert_eq!(fs::read(target).unwrap(), original);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restore_cleanup_failure_preserves_valid_backup_pair() {
+        let dir = TestDir::new("restore_cleanup");
+        let target = dir.join("language_server.exe");
+        let original = b"ineligible";
+        fs::write(&target, original).unwrap();
+        patch_file(&target).unwrap();
+
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let backup = backup_path(&target);
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&backup)
+            .unwrap();
+
+        assert!(restore_file(&target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert!(read_backup(&target).unwrap().is_some());
+
+        drop(lock);
+        assert_eq!(patch_file(&target), Ok(PatchOutcome::Patched));
+    }
+
+    #[test]
+    fn corrupted_metadata_is_reported_and_blocks_restore() {
+        let dir = TestDir::new("corrupt_metadata");
+        let target = dir.join("language_server.exe");
+        fs::write(&target, b"ineligible").unwrap();
+        patch_file(&target).unwrap();
+        fs::write(
+            metadata_path(&target),
+            format!(
+                "original_sha256={}\npatched_sha256={}\noriginal_len=10\n",
+                "0".repeat(64),
+                "1".repeat(64)
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(inspect_file(&target).unwrap().backup, BackupStatus::Invalid);
+        assert!(restore_file(&target).is_err());
     }
 }

@@ -30,6 +30,10 @@ pub fn targets_for_root(root: &Path) -> Vec<Target> {
         "resources/app/extensions/antigravity/bin/language_server_windows_x64.exe",
     ];
 
+    let canonical_root = match fs::canonicalize(root) {
+        Ok(path) => path,
+        Err(_) => return Vec::new(),
+    };
     CANDIDATES
         .into_iter()
         .filter_map(|relative| {
@@ -37,9 +41,13 @@ pub fn targets_for_root(root: &Path) -> Vec<Target> {
             if !path.is_file() {
                 return None;
             }
+            let canonical_path = fs::canonicalize(path).ok()?;
+            if !canonical_path.starts_with(&canonical_root) {
+                return None;
+            }
             Some(Target {
-                label: target_label(root, relative).into(),
-                path: fs::canonicalize(&path).unwrap_or(path),
+                label: target_label(&canonical_root, relative).into(),
+                path: canonical_path,
             })
         })
         .collect()
@@ -161,7 +169,27 @@ mod tests {
         let dir = TestDir::new();
         create(&dir.0, "agy.exe");
 
-        let targets = discover_in_roots(&[dir.0.clone(), dir.0.clone()]);
+        let targets = discover_in_roots(&[dir.0.clone(), dir.0.join(".")]);
         assert_eq!(targets.len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discovery_rejects_junction_escaping_install_root() {
+        let root = TestDir::new();
+        let outside = TestDir::new();
+        create(&outside.0, "language_server.exe");
+        let resources = root.0.join("resources");
+        fs::create_dir_all(&resources).unwrap();
+        let junction = resources.join("bin");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside.0)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to create test junction");
+
+        assert!(targets_for_root(&root.0).is_empty());
     }
 }

@@ -122,6 +122,7 @@ mod tests {
             dir.target("patched.exe", b"inexigible"),
             dir.target("unpatched.exe", b"ineligible"),
             dir.target("mixed.exe", b"ineligible inexigible"),
+            dir.target("unknown.exe", b"unrelated"),
         ];
         let reports: Vec<_> = targets
             .iter()
@@ -130,14 +131,16 @@ mod tests {
         assert_eq!(summarize(&reports), Summary::Ready);
 
         let outcomes = apply_all(&targets);
-        assert_eq!(outcomes.len(), 3);
+        assert_eq!(outcomes.len(), 4);
         assert_eq!(outcomes[0].1, Ok(PatchOutcome::AlreadyPatched));
         assert_eq!(outcomes[1].1, Ok(PatchOutcome::Patched));
         assert!(outcomes[2].1.is_err());
+        assert!(outcomes[3].1.is_err());
         assert_eq!(
             fs::read(&targets[2].path).unwrap(),
             b"ineligible inexigible"
         );
+        assert_eq!(fs::read(&targets[3].path).unwrap(), b"unrelated");
     }
 
     #[test]

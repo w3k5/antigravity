@@ -1,6 +1,6 @@
 use crate::app::Summary;
 use crate::discovery::Target;
-use crate::patch::{FileReport, PatchState};
+use crate::patch::{BackupStatus, FileReport, PatchState};
 
 const RECOVERY_HINT: &str =
     "Закройте Antigravity или запустите EXE от имени администратора и повторите попытку.";
@@ -23,7 +23,18 @@ pub fn format_row(target: &Target, report: &Result<FileReport, String>) -> Strin
                 PatchState::Mixed => "смешанные сигнатуры",
                 PatchState::Unknown => "неподдерживаемая версия",
             };
-            format!("{} — {state}\n{}", target.label, target.path.display())
+            let backup = match report.backup {
+                BackupStatus::Invalid => "; бэкап повреждён",
+                BackupStatus::Absent if report.state == PatchState::Patched => {
+                    "; бэкап отсутствует — откат этой программой недоступен"
+                }
+                _ => "",
+            };
+            format!(
+                "{} — {state}{backup}\n{}",
+                target.label,
+                target.path.display()
+            )
         }
         Err(error) => format!(
             "{} — ошибка\n{}\n{}\n{RECOVERY_HINT}",
@@ -45,6 +56,35 @@ use native_windows_gui as nwg;
 #[cfg(windows)]
 use std::rc::Rc;
 
+fn backup_warning(reports: &[Result<FileReport, String>]) -> Option<&'static str> {
+    if reports.iter().any(|report| {
+        matches!(
+            report,
+            Ok(FileReport {
+                backup: BackupStatus::Invalid,
+                ..
+            })
+        )
+    }) {
+        return Some("Внимание: бэкап повреждён; откат может быть недоступен.");
+    }
+    if reports.iter().any(|report| {
+        matches!(
+            report,
+            Ok(FileReport {
+                state: PatchState::Patched,
+                backup: BackupStatus::Absent,
+                ..
+            })
+        )
+    }) {
+        return Some(
+            "Внимание: бэкап отсутствует; откат этой программой недоступен для части файлов.",
+        );
+    }
+    None
+}
+
 #[cfg(windows)]
 fn refresh(output: &nwg::TextBox, button: &nwg::Button, errors: &[(Target, String)]) {
     let targets = discover();
@@ -55,6 +95,10 @@ fn refresh(output: &nwg::TextBox, button: &nwg::Button, errors: &[(Target, Strin
     let summary = summarize(&reports);
 
     let mut text = summary_text(summary).to_string();
+    if let Some(warning) = backup_warning(&reports) {
+        text.push_str("\n\n");
+        text.push_str(warning);
+    }
     for (target, report) in targets.iter().zip(&reports) {
         text.push_str("\n\n");
         text.push_str(&format_row(target, report));
@@ -182,5 +226,41 @@ mod tests {
         assert!(row.contains("отказано в доступе"));
         assert!(row.contains("Закройте Antigravity"));
         assert!(row.contains("от имени администратора"));
+    }
+
+    fn patched_report(backup: BackupStatus) -> Result<FileReport, String> {
+        Ok(FileReport {
+            state: PatchState::Patched,
+            len: 10,
+            sha256: "0".repeat(64),
+            backup,
+        })
+    }
+
+    #[test]
+    fn patched_rows_expose_missing_and_invalid_backups() {
+        let target = Target {
+            label: "Antigravity Desktop".into(),
+            path: PathBuf::from("language_server.exe"),
+        };
+
+        let absent = format_row(&target, &patched_report(BackupStatus::Absent));
+        assert!(absent.contains("бэкап отсутствует"));
+        assert!(absent.contains("откат"));
+        let invalid = format_row(&target, &patched_report(BackupStatus::Invalid));
+        assert!(invalid.contains("бэкап повреждён"));
+    }
+
+    #[test]
+    fn backup_warning_prioritises_invalid_backup() {
+        let reports = vec![
+            patched_report(BackupStatus::Absent),
+            patched_report(BackupStatus::Invalid),
+        ];
+        assert!(backup_warning(&reports).unwrap().contains("повреждён"));
+        assert!(backup_warning(&reports[..1])
+            .unwrap()
+            .contains("отсутствует"));
+        assert!(backup_warning(&reports[1..]).is_some());
     }
 }
