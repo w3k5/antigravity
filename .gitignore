@@ -1,4 +1,5 @@
 /target/
+/.cargo-home/
 *.agtmp
 *.ag-original
 *.ag-backup.txt
