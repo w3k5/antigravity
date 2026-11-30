@@ -16,7 +16,10 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 pub fn inspect_bytes(data: &[u8]) -> PatchState {
-    match (find(data, ORIGINAL).is_some(), find(data, PATCHED).is_some()) {
+    match (
+        find(data, ORIGINAL).is_some(),
+        find(data, PATCHED).is_some(),
+    ) {
         (true, false) => PatchState::Unpatched,
         (false, true) => PatchState::Patched,
         (true, true) => PatchState::Mixed,
@@ -186,7 +189,8 @@ fn read_backup(path: &Path) -> Result<Option<(BackupMetadata, Vec<u8>)>, String>
         return Err("Бэкап или его метаданные отсутствуют".into());
     }
 
-    let original = fs::read(&backup).map_err(|e| io_error("Не удалось прочитать бэкап", &backup, e))?;
+    let original =
+        fs::read(&backup).map_err(|e| io_error("Не удалось прочитать бэкап", &backup, e))?;
     let text = fs::read_to_string(&metadata_file)
         .map_err(|e| io_error("Не удалось прочитать метаданные", &metadata_file, e))?;
     let metadata = parse_metadata(&text)?;
@@ -242,7 +246,10 @@ pub fn patch_file(path: &Path) -> Result<PatchOutcome, String> {
         Some(_) => return Err("Существующий бэкап относится к другой версии файла".into()),
         None => {
             atomic_write(&backup_path(path), &original)?;
-            atomic_write(&metadata_path(path), serialize_metadata(&expected).as_bytes())?;
+            atomic_write(
+                &metadata_path(path),
+                serialize_metadata(&expected).as_bytes(),
+            )?;
         }
     }
 
@@ -330,8 +337,14 @@ mod tests {
 
     #[test]
     fn classifies_all_four_states() {
-        assert_eq!(inspect_bytes(b"prefix ineligible suffix"), PatchState::Unpatched);
-        assert_eq!(inspect_bytes(b"prefix inexigible suffix"), PatchState::Patched);
+        assert_eq!(
+            inspect_bytes(b"prefix ineligible suffix"),
+            PatchState::Unpatched
+        );
+        assert_eq!(
+            inspect_bytes(b"prefix inexigible suffix"),
+            PatchState::Patched
+        );
         assert_eq!(
             inspect_bytes(b"ineligible and inexigible"),
             PatchState::Mixed
@@ -371,7 +384,10 @@ mod tests {
         let patched = fs::read(&target).unwrap();
         assert_eq!(patched, b"MZ\0inexigible\0inexigible_tiers\0");
         assert_eq!(patched.len(), original.len());
-        assert_eq!(fs::read(sibling(&target, ".ag-original")).unwrap(), original);
+        assert_eq!(
+            fs::read(sibling(&target, ".ag-original")).unwrap(),
+            original
+        );
 
         let report = inspect_file(&target).unwrap();
         assert_eq!(report.state, PatchState::Patched);
@@ -394,7 +410,10 @@ mod tests {
         assert_eq!(patch_file(&target), Ok(PatchOutcome::Patched));
         let before = fs::read(sibling(&target, ".ag-backup.txt")).unwrap();
         assert_eq!(patch_file(&target), Ok(PatchOutcome::AlreadyPatched));
-        assert_eq!(fs::read(sibling(&target, ".ag-backup.txt")).unwrap(), before);
+        assert_eq!(
+            fs::read(sibling(&target, ".ag-backup.txt")).unwrap(),
+            before
+        );
     }
 
     #[test]

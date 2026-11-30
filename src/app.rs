@@ -13,16 +13,26 @@ pub fn summarize(reports: &[Result<FileReport, String>]) -> Summary {
     if reports.is_empty() {
         return Summary::NotFound;
     }
-    if reports
-        .iter()
-        .any(|report| matches!(report, Ok(FileReport { state: PatchState::Unpatched, .. })))
-    {
+    if reports.iter().any(|report| {
+        matches!(
+            report,
+            Ok(FileReport {
+                state: PatchState::Unpatched,
+                ..
+            })
+        )
+    }) {
         return Summary::Ready;
     }
-    if reports
-        .iter()
-        .all(|report| matches!(report, Ok(FileReport { state: PatchState::Patched, .. })))
-    {
+    if reports.iter().all(|report| {
+        matches!(
+            report,
+            Ok(FileReport {
+                state: PatchState::Patched,
+                ..
+            })
+        )
+    }) {
         return Summary::AllPatched;
     }
     Summary::Unsupported
@@ -124,7 +134,10 @@ mod tests {
         assert_eq!(outcomes[0].1, Ok(PatchOutcome::AlreadyPatched));
         assert_eq!(outcomes[1].1, Ok(PatchOutcome::Patched));
         assert!(outcomes[2].1.is_err());
-        assert_eq!(fs::read(&targets[2].path).unwrap(), b"ineligible inexigible");
+        assert_eq!(
+            fs::read(&targets[2].path).unwrap(),
+            b"ineligible inexigible"
+        );
     }
 
     #[test]
@@ -141,7 +154,13 @@ mod tests {
         assert_eq!(outcomes[0].1, Ok(PatchOutcome::Patched));
         assert!(outcomes[1].1.is_err());
         assert_eq!(outcomes[2].1, Ok(PatchOutcome::Patched));
-        assert_eq!(inspect_file(&targets[0].path).unwrap().state, PatchState::Patched);
-        assert_eq!(inspect_file(&targets[2].path).unwrap().state, PatchState::Patched);
+        assert_eq!(
+            inspect_file(&targets[0].path).unwrap().state,
+            PatchState::Patched
+        );
+        assert_eq!(
+            inspect_file(&targets[2].path).unwrap().state,
+            PatchState::Patched
+        );
     }
 }

@@ -1,0 +1,186 @@
+use crate::app::Summary;
+use crate::discovery::Target;
+use crate::patch::{FileReport, PatchState};
+
+const RECOVERY_HINT: &str =
+    "Закройте Antigravity или запустите EXE от имени администратора и повторите попытку.";
+
+pub fn summary_text(summary: Summary) -> &'static str {
+    match summary {
+        Summary::NotFound => "Antigravity не найден",
+        Summary::AllPatched => "Всё пропатчено",
+        Summary::Ready => "Готов к применению патча",
+        Summary::Unsupported => "Нет поддерживаемых файлов для патча",
+    }
+}
+
+pub fn format_row(target: &Target, report: &Result<FileReport, String>) -> String {
+    match report {
+        Ok(report) => {
+            let state = match report.state {
+                PatchState::Unpatched => "не пропатчен",
+                PatchState::Patched => "пропатчен",
+                PatchState::Mixed => "смешанные сигнатуры",
+                PatchState::Unknown => "неподдерживаемая версия",
+            };
+            format!("{} — {state}\n{}", target.label, target.path.display())
+        }
+        Err(error) => format!(
+            "{} — ошибка\n{}\n{}\n{RECOVERY_HINT}",
+            target.label,
+            target.path.display(),
+            error
+        ),
+    }
+}
+
+#[cfg(windows)]
+use crate::app::{apply_all, summarize};
+#[cfg(windows)]
+use crate::discovery::discover;
+#[cfg(windows)]
+use crate::patch::inspect_file;
+#[cfg(windows)]
+use native_windows_gui as nwg;
+#[cfg(windows)]
+use std::rc::Rc;
+
+#[cfg(windows)]
+fn refresh(output: &nwg::TextBox, button: &nwg::Button, errors: &[(Target, String)]) {
+    let targets = discover();
+    let reports: Vec<_> = targets
+        .iter()
+        .map(|target| inspect_file(&target.path))
+        .collect();
+    let summary = summarize(&reports);
+
+    let mut text = summary_text(summary).to_string();
+    for (target, report) in targets.iter().zip(&reports) {
+        text.push_str("\n\n");
+        text.push_str(&format_row(target, report));
+    }
+    if !errors.is_empty() {
+        text.push_str("\n\nОшибки последней операции:");
+        for (target, error) in errors {
+            text.push_str("\n\n");
+            text.push_str(&format_row(target, &Err(error.clone())));
+        }
+    }
+    output.set_text_unix2dos(&text);
+    button.set_enabled(summary == Summary::Ready);
+}
+
+#[cfg(windows)]
+pub fn run() -> Result<(), String> {
+    nwg::init().map_err(|error| error.to_string())?;
+    nwg::Font::set_global_family("Segoe UI").map_err(|error| error.to_string())?;
+
+    let mut window = nwg::Window::default();
+    let mut output = nwg::TextBox::default();
+    let mut button = nwg::Button::default();
+
+    nwg::Window::builder()
+        .size((720, 450))
+        .position((300, 200))
+        .title("Antigravity Patch")
+        .build(&mut window)
+        .map_err(|error| error.to_string())?;
+    nwg::TextBox::builder()
+        .position((12, 12))
+        .size((680, 360))
+        .readonly(true)
+        .flags(nwg::TextBoxFlags::VSCROLL)
+        .parent(&window)
+        .build(&mut output)
+        .map_err(|error| error.to_string())?;
+    nwg::Button::builder()
+        .position((12, 386))
+        .size((200, 36))
+        .text("Применить патч")
+        .parent(&window)
+        .build(&mut button)
+        .map_err(|error| error.to_string())?;
+
+    let window = Rc::new(window);
+    let output = Rc::new(output);
+    let button = Rc::new(button);
+    refresh(&output, &button, &[]);
+
+    let event_window = Rc::clone(&window);
+    let event_output = Rc::clone(&output);
+    let event_button = Rc::clone(&button);
+    let handler = nwg::full_bind_event_handler(
+        &window.handle,
+        move |event, _event_data, handle| match event {
+            nwg::Event::OnWindowClose if handle == *event_window => {
+                nwg::stop_thread_dispatch();
+            }
+            nwg::Event::OnButtonClick if handle == *event_button => {
+                event_button.set_enabled(false);
+                let outcomes = apply_all(&discover());
+                let errors: Vec<_> = outcomes
+                    .into_iter()
+                    .filter_map(|(target, result)| result.err().map(|error| (target, error)))
+                    .collect();
+                refresh(&event_output, &event_button, &errors);
+            }
+            _ => {}
+        },
+    );
+
+    nwg::dispatch_thread_events();
+    nwg::unbind_event_handler(&handler);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::Target;
+    use crate::patch::{BackupStatus, FileReport, PatchState};
+    use std::path::PathBuf;
+
+    #[test]
+    fn summary_messages_cover_all_states() {
+        assert_eq!(summary_text(Summary::NotFound), "Antigravity не найден");
+        assert_eq!(summary_text(Summary::AllPatched), "Всё пропатчено");
+        assert_eq!(summary_text(Summary::Ready), "Готов к применению патча");
+        assert_eq!(
+            summary_text(Summary::Unsupported),
+            "Нет поддерживаемых файлов для патча"
+        );
+    }
+
+    #[test]
+    fn format_row_shows_state_and_path() {
+        let target = Target {
+            label: "Antigravity Desktop".into(),
+            path: PathBuf::from(r"C:\Apps\Antigravity\language_server.exe"),
+        };
+        let report = Ok(FileReport {
+            state: PatchState::Unpatched,
+            len: 10,
+            sha256: "0".repeat(64),
+            backup: BackupStatus::Absent,
+        });
+
+        let row = format_row(&target, &report);
+        assert!(row.contains("Antigravity Desktop"));
+        assert!(row.contains("не пропатчен"));
+        assert!(row.contains(r"C:\Apps\Antigravity\language_server.exe"));
+    }
+
+    #[test]
+    fn format_row_shows_error_and_recovery_hint() {
+        let target = Target {
+            label: "agy CLI".into(),
+            path: PathBuf::from(r"C:\Tools\agy.exe"),
+        };
+        let report = Err("Не удалось заменить файл: отказано в доступе".into());
+
+        let row = format_row(&target, &report);
+        assert!(row.contains("отказано в доступе"));
+        assert!(row.contains("Закройте Antigravity"));
+        assert!(row.contains("от имени администратора"));
+    }
+}

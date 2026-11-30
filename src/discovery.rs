@@ -77,10 +77,7 @@ pub fn standard_roots() -> Vec<PathBuf> {
         ],
     );
     add("PROGRAMFILES", &["Antigravity", "Antigravity IDE"]);
-    add(
-        "PROGRAMFILES(X86)",
-        &["Antigravity", "Antigravity IDE"],
-    );
+    add("PROGRAMFILES(X86)", &["Antigravity", "Antigravity IDE"]);
     add("USERPROFILE", &[".gemini/bin"]);
     roots
 }
