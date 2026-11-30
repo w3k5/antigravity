@@ -6,6 +6,7 @@ description = "Minimal reversible Antigravity eligibility patcher"
 license = "MIT"
 
 [dependencies]
+sha2 = "0.10"
 
 [profile.release]
 opt-level = "z"
